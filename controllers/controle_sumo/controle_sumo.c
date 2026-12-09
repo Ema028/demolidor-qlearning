@@ -6,6 +6,7 @@
 #include <webots/gps.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <math.h>
 #include <time.h>
 
@@ -28,11 +29,11 @@ movimento classificar_movimento(acao acao, double dL, double dR);
 regiao achar_regiao            (double distancia);
 char*  Regiao                  (regiao r);
 int estado_id                  (regiao r, movimento m);
-void atualizar_q               (int estado_ant, acao acao_ant, int estado_atual, int recompensa);
 int escolher_acao              (int estado);
 void salvar_q_table            (char *arquivo);
 void carregar_q_table          (char *arquivo);
-void resetar_ambiente();
+void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, int recompensa, bool terminal);
+void resetar_ambiente(WbDeviceTag motor_esquerdo, WbDeviceTag motor_direito);
 void imprimir_q_table();
 
 WbNodeRef robo, caixa;
@@ -43,7 +44,7 @@ int main(int argc, char **argv){
   wb_robot_init();
   srand(time(NULL));
   carregar_q_table("qtable.bin");
-  
+
   int    tempo_decorrido = 0;
   double left_prev       = 0;
   double right_prev      = 0;
@@ -52,17 +53,17 @@ int main(int argc, char **argv){
   WbDeviceTag motor_direito  = wb_robot_get_device("motor dir");
   WbDeviceTag encoder_esq    = wb_robot_get_device("encoder esq");
   WbDeviceTag encoder_dir    = wb_robot_get_device("encoder dir");
-  
+
   WbDeviceTag gps = wb_robot_get_device("gps");
   WbDeviceTag imu = wb_robot_get_device("imu");
-  
+
   robo   = wb_supervisor_node_get_from_def("DEMOLIDOR");
   caixa  = wb_supervisor_node_get_from_def("CAIXA");
-  
+
   robo_trans  = wb_supervisor_node_get_field(robo, "translation");
   robo_rot    = wb_supervisor_node_get_field(robo, "rotation");
   caixa_trans = wb_supervisor_node_get_field(caixa, "translation");
-  
+
   wb_inertial_unit_enable(imu, TIME_STEP);
   wb_position_sensor_enable(encoder_esq, TIME_STEP);
   wb_position_sensor_enable(encoder_dir, TIME_STEP);
@@ -70,19 +71,19 @@ int main(int argc, char **argv){
   //motor dc comum
   wb_motor_set_position(motor_esquerdo, INFINITY);
   wb_motor_set_position(motor_direito, INFINITY);
-  
+
   acao acao_anterior;
   acao acao_atual     = FRENTE;
   int estado_anterior = -1;
-  
+
   int episodios      = 0;
   int recompensa_tot = 0;
   int vitorias       = 0;
   int derrotas       = 0;
-  
+
   while (wb_robot_step(TIME_STEP) != -1) {
     tempo_decorrido += TIME_STEP;
-    
+
     const double *pos = wb_gps_get_values(gps);
     double left = wb_position_sensor_get_value(encoder_esq);
     double right= wb_position_sensor_get_value(encoder_dir);
@@ -94,20 +95,20 @@ int main(int argc, char **argv){
     //printf("L=%f R=%f\n",      left, right); fflush(stdout);
     //printf("dL=%f dR=%f\n",    delta_left, delta_right);
     //printf("x=%f y=%f z=%f\n", pos[0], pos[1], pos[2]);
-   
+
     double d_robo = distancia_centro(pos[0], pos[1]);
     regiao regiao = achar_regiao(d_robo);
-   
+
     //printf("d=%.3f regiao=%s\n", d, Regiao(regiao));
     //const double *rpy = wb_inertial_unit_get_roll_pitch_yaw(imu);
     //double yaw        = rpy[2];
     //printf("yaw=%f\n", yaw);
-    
+
     movimento mov           = classificar_movimento(acao_atual, delta_left, delta_right);
     int estado_atual        = estado_id(regiao, mov);
     const double *pos_caixa = wb_supervisor_field_get_sf_vec3f(caixa_trans);
     double d_caixa          = distancia_centro(pos_caixa[0], pos_caixa[1]);
-    
+
     int recompensa = 0;
     bool acabou    = false;
 
@@ -129,7 +130,7 @@ int main(int argc, char **argv){
     }
 
     recompensa_tot += recompensa;
-    
+
     if(estado_anterior != -1)atualizar_q(estado_anterior, acao_anterior, estado_atual, recompensa);
 
     if (acabou){
@@ -137,12 +138,12 @@ int main(int argc, char **argv){
       if(epsilon > 0.05)epsilon *= 0.995;
       printf("Episódios: %d | Pontuação Total: %d\n", episodios, recompensa_tot);
       printf("Vitórias:  %d | Derrotas:  %d\n\n", vitorias, derrotas);
-      resetar_ambiente();
-      
+      resetar_ambiente(motor_esquerdo, motor_direito);
+
       recompensa_tot  = 0;
       estado_anterior = -1;
       acao_atual      = FRENTE;
-      
+
       if(episodios % 50 == 0){
         imprimir_q_table();
         printf("Taxa de vitória: %.2f%%\n", 100.0 * vitorias /(vitorias + derrotas));
@@ -151,10 +152,10 @@ int main(int argc, char **argv){
       }
       continue;
     }
-   
+
     acao_atual = escolher_acao(estado_atual);
     executar_acao(acao_atual, motor_esquerdo, motor_direito);
-    
+
     estado_anterior = estado_atual;
     acao_anterior   = acao_atual;
     /*if (regiao == BORDA && acao_atual != TRAS){
@@ -232,26 +233,31 @@ movimento classificar_movimento(acao acao, double dL, double dR){
   double media_delta = (fabs(dL) + fabs(dR)) / 2.0;
 
   if (acao == FRENTE || acao == TRAS) {
-    if (media_delta < 0.15) return BLOQUEADO; 
-    if (media_delta < 0.45) return LENTO;     
-    return NORMAL;                            
+    if (media_delta < 0.15) return BLOQUEADO;
+    if (media_delta < 0.45) return LENTO;
+    return NORMAL;
   }
-  return NORMAL; 
+  return NORMAL;
 }
 
-void resetar_ambiente(){
-  const double pos_inicial_robo[3] = {0.0, 0.1, 0.0435}; 
-  const double rot_inicial_robo[4] = {0.0, 0.0, 1.0, 0.0}; 
-  
-  wb_supervisor_field_set_sf_vec3f (robo_trans, pos_inicial_robo);
+void resetar_ambiente(WbDeviceTag motor_esquerdo, WbDeviceTag motor_direito){
+
+  wb_motor_set_velocity(motor_esquerdo, 0);
+  wb_motor_set_velocity(motor_direito, 0);
+
+  const double pos_inicial_robo[3] = {0.0, 0.1, 0.0435};
+  const double rot_inicial_robo[4] = {0.0, 0.0, 1.0, 0.0};
+
+  wb_supervisor_field_set_sf_vec3f(robo_trans, pos_inicial_robo);
   wb_supervisor_field_set_sf_rotation(robo_rot, rot_inicial_robo);
 
   double angulo = ((double)rand() / RAND_MAX) * 2.0 * M_PI;
-  double raio   = sqrt((double)rand() / RAND_MAX) * 0.25;
+  double raio = sqrt((double)rand() / RAND_MAX) * 0.25;
 
   double random_x = raio * cos(angulo);
   double random_y = raio * sin(angulo);
-  const double pos_inicial_caixa[3] = {random_x, random_y, 0.06}; 
+  const double pos_inicial_caixa[3] = {random_x, random_y, 0.06};
+
   wb_supervisor_field_set_sf_vec3f(caixa_trans, pos_inicial_caixa);
 
   wb_supervisor_node_reset_physics(robo);
@@ -262,13 +268,18 @@ int estado_id(regiao r, movimento m){
     return (r * 3) + m; 
 }
 
-void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, int recompensa){
-  double max_q = Q[estado_atual][0];
-  for(int a = 1; a < NUM_ACOES; a++){
-    if(Q[estado_atual][a] > max_q) max_q = Q[estado_atual][a];
+void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, int recompensa, bool terminal){
+  double max_q = 0.0;
+
+  if (!terminal){
+    max_q = Q[estado_atual][0];
+
+    for (int a = 1; a < NUM_ACOES; a++){
+      if (Q[estado_atual][a] > max_q) max_q = Q[estado_atual][a];
+    }
   }
-  
-  Q[estado_ant][acao_ant] = Q[estado_ant][acao_ant] + ALPHA*(recompensa + GAMMA*max_q - Q[estado_ant][acao_ant]);
+
+  Q[estado_ant][acao_ant] += ALPHA *(recompensa + GAMMA * max_q - Q[estado_ant][acao_ant]);
 }
 
 int escolher_acao(int estado){
@@ -293,26 +304,40 @@ void imprimir_q_table(){
 
 void salvar_q_table(char *arquivo){
   FILE *f = fopen(arquivo, "wb");
-  if(f == NULL){
-    printf("arquivo não encontrado\n");
+
+  if (f == NULL){
+    printf("Erro ao salvar Q-table.\n");
     return;
   }
 
-  fwrite(Q, sizeof(double), NUM_ESTADOS * NUM_ACOES, f);
+  size_t gravados = fwrite(Q, sizeof(double), NUM_ESTADOS * NUM_ACOES, f);
   fclose(f);
 
-  printf("tabela salva\n");
+  if (gravados != NUM_ESTADOS * NUM_ACOES) printf("Erro: Q-table salva parcialmente.\n");
+  else printf("Tabela salva.\n");
 }
 
 void carregar_q_table(char *arquivo){
   FILE *f = fopen(arquivo, "rb");
-  if(f == NULL){
-    printf("arquivo não encontrado\n");
+
+  if (f == NULL){
+    printf("Arquivo nao encontrado. Nova Q-table.\n");
     return;
   }
 
-  fread(Q, sizeof(double), NUM_ESTADOS * NUM_ACOES, f);
+  size_t lidos = fread(Q, sizeof(double), NUM_ESTADOS * NUM_ACOES, f);
   fclose(f);
 
-  printf("tabela carregada.\n");
+  if (lidos != NUM_ESTADOS * NUM_ACOES){
+    printf("Q-table incompleta. Inicializando nova tabela.\n");
+
+    for (int i = 0; i < NUM_ESTADOS; i++){
+      for (int j = 0; j < NUM_ACOES; j++){
+        Q[i][j] = 0.0;
+      }
+    }
+
+    return;
+  }
+  printf("Tabela carregada.\n");
 }
