@@ -15,6 +15,15 @@
 #define NUM_ACOES 5
 #define ALPHA 0.1       //taxa aprendizado
 #define GAMMA 0.95      //desconto futuro
+#define DURACAO_ACAO 5
+
+#define RAIO_RODA 0.015
+#define DIST_RODAS 0.12
+#define RAIO_DOHYO 0.385
+#define MARGEM_BORDA 0.20
+#define VEL_SEGURANCA 6.0
+#define VEL_GIRO 4.0
+#define TOLERANCIA_ERRO_ANGULO 0.08
 
 double Q[NUM_ESTADOS][NUM_ACOES] = {0};
 
@@ -22,7 +31,7 @@ typedef enum  {FRENTE, DIREITA, ESQUERDA, ROTACIONAR, TRAS,}acao;
 typedef enum  {CENTRO, MEIO, BORDA, FORA,}regiao;
 typedef enum  {NORMAL, LENTO, BLOQUEADO,}movimento;
 //typedef struct{double x; double y; double theta;}coordenadas;
- 
+
 void   executar_acao           (acao acao_atual, WbDeviceTag motor_esquerdo, WbDeviceTag motor_direito);
 double distancia_centro        (double x, double y);
 movimento classificar_movimento(acao acao, double dL, double dR);
@@ -32,7 +41,9 @@ int estado_id                  (regiao r, movimento m);
 int escolher_acao              (int estado);
 void salvar_q_table            (char *arquivo);
 void carregar_q_table          (char *arquivo);
-void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, int recompensa, bool terminal);
+void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, double recompensa,int duracao, bool terminal);
+void atualizar_odometria(double *x, double *y, double *theta, double ds_esq, double ds_dir);
+double normalizar_angulo(double angulo);
 void resetar_ambiente(WbDeviceTag motor_esquerdo, WbDeviceTag motor_direito);
 void imprimir_q_table();
 
@@ -73,13 +84,20 @@ int main(int argc, char **argv){
   wb_motor_set_position(motor_direito, INFINITY);
 
   acao acao_anterior;
-  acao acao_atual     = FRENTE;
-  int estado_anterior = -1;
+  acao acao_atual      = FRENTE;
+  int estado_anterior  = -1;
+  int passos_executados= 0;
+  double recompensa_acumulada=0.0;
 
   int episodios      = 0;
   int recompensa_tot = 0;
   int vitorias       = 0;
   int derrotas       = 0;
+  
+  double x_odo = 0.0;
+  double y_odo = 0.1;
+  double theta_odo = 0.0;
+  bool recuperando = false;
 
   while (wb_robot_step(TIME_STEP) != -1) {
     tempo_decorrido += TIME_STEP;
@@ -89,6 +107,21 @@ int main(int argc, char **argv){
     double right= wb_position_sensor_get_value(encoder_dir);
     double delta_left  = left  - left_prev;
     double delta_right = right - right_prev;
+    double ds_esq = RAIO_RODA * delta_left;
+    double ds_dir = RAIO_RODA * delta_right;
+
+    atualizar_odometria(&x_odo, &y_odo, &theta_odo, ds_esq, ds_dir);
+    double dist_odo = distancia_centro(x_odo, y_odo);
+
+    if(!recuperando && dist_odo > RAIO_DOHYO - MARGEM_BORDA){
+        recuperando = true;
+        estado_anterior = -1;
+        passos_executados = 0;
+        recompensa_acumulada = 0.0;
+    }
+    if(recuperando && dist_odo < 0.4 * RAIO_DOHYO){
+        recuperando = false;
+    }
 
     left_prev  = left;
     right_prev = right;
@@ -129,9 +162,18 @@ int main(int argc, char **argv){
       else recompensa = -1; 
     }
 
-    recompensa_tot += recompensa;
+    if(estado_anterior != -1){
+        recompensa_acumulada += pow(GAMMA, passos_executados) * recompensa;
+        recompensa_tot += recompensa;
+        passos_executados++;
 
-    if(estado_anterior != -1)atualizar_q(estado_anterior, acao_anterior, estado_atual, recompensa);
+        if(passos_executados >= DURACAO_ACAO || acabou){
+            atualizar_q(estado_anterior, acao_anterior, estado_atual, recompensa_acumulada, passos_executados, acabou);
+            estado_anterior = -1;
+            passos_executados = 0;
+            recompensa_acumulada = 0.0;
+        }
+    }
 
     if (acabou){
       episodios++;
@@ -139,9 +181,15 @@ int main(int argc, char **argv){
       printf("Episódios: %d | Pontuação Total: %d\n", episodios, recompensa_tot);
       printf("Vitórias:  %d | Derrotas:  %d\n\n", vitorias, derrotas);
       resetar_ambiente(motor_esquerdo, motor_direito);
+      x_odo = 0.0;
+      y_odo = 0.1;
+      theta_odo = 0.0;
+      recuperando = false;
+
+      left_prev = wb_position_sensor_get_value(encoder_esq);
+      right_prev = wb_position_sensor_get_value(encoder_dir);
 
       recompensa_tot  = 0;
-      estado_anterior = -1;
       acao_atual      = FRENTE;
 
       if(episodios % 50 == 0){
@@ -153,11 +201,27 @@ int main(int argc, char **argv){
       continue;
     }
 
-    acao_atual = escolher_acao(estado_atual);
-    executar_acao(acao_atual, motor_esquerdo, motor_direito);
+    if(recuperando){
+        double alvo = atan2(-y_odo, -x_odo);
+        double erro = normalizar_angulo(alvo - theta_odo);
 
-    estado_anterior = estado_atual;
-    acao_anterior   = acao_atual;
+        if(fabs(erro) > TOLERANCIA_ERRO_ANGULO){
+            wb_motor_set_velocity(motor_esquerdo, -VEL_GIRO);
+            wb_motor_set_velocity(motor_direito, VEL_GIRO);
+        }else{
+            wb_motor_set_velocity(motor_esquerdo, VEL_SEGURANCA);
+            wb_motor_set_velocity(motor_direito, VEL_SEGURANCA);
+        }
+        continue;
+    }
+
+    if(estado_anterior == -1){
+        estado_anterior = estado_atual;
+        acao_atual = escolher_acao(estado_atual);
+        acao_anterior = acao_atual;
+    }
+
+    executar_acao(acao_atual, motor_esquerdo, motor_direito);
     /*if (regiao == BORDA && acao_atual != TRAS){
       acao_atual = TRAS;
       tempo_decorrido = 0;
@@ -268,7 +332,7 @@ int estado_id(regiao r, movimento m){
     return (r * 3) + m; 
 }
 
-void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, int recompensa, bool terminal){
+void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, double recompensa,int duracao, bool terminal){
   double max_q = 0.0;
 
   if (!terminal){
@@ -279,7 +343,7 @@ void atualizar_q(int estado_ant, acao acao_ant, int estado_atual, int recompensa
     }
   }
 
-  Q[estado_ant][acao_ant] += ALPHA *(recompensa + GAMMA * max_q - Q[estado_ant][acao_ant]);
+  Q[estado_ant][acao_ant] += ALPHA *(recompensa + pow(GAMMA, duracao)* max_q - Q[estado_ant][acao_ant]);
 }
 
 int escolher_acao(int estado){
@@ -340,4 +404,18 @@ void carregar_q_table(char *arquivo){
     return;
   }
   printf("Tabela carregada.\n");
+}
+
+void atualizar_odometria(double *x, double *y, double *theta, double ds_esq, double ds_dir){
+    double ds = (ds_esq + ds_dir) / 2.0;
+    double dtheta = (ds_dir - ds_esq) / DIST_RODAS;
+    double theta_meio = *theta + dtheta / 2.0;
+
+    *x += ds * cos(theta_meio);
+    *y += ds * sin(theta_meio);
+    *theta = normalizar_angulo(*theta + dtheta);
+}
+
+double normalizar_angulo(double angulo){
+    return atan2(sin(angulo), cos(angulo));
 }
