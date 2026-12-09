@@ -10,6 +10,45 @@ Desenvolver um agente baseado em Q-Learning capaz de aprender uma estratégia de
 
 O aprendizado ocorre por tentativa e erro: o agente seleciona ações, observa as consequências e atualiza seus valores de estado-ação com base nas recompensas recebidas.
 
+## Demonstração
+
+![Demo](demo.gif)
+
+O vídeo apresenta o comportamento do agente durante a simulação, incluindo a seleção de ações e a interação com o ambiente.
+
+## Como executar
+
+### Pré-requisitos
+
+- Webots instalado.
+- Compilador C compatível com o projeto.
+- Make, caso seja utilizado o Makefile disponibilizado.
+
+### Compilação
+
+Clone o repositório:
+
+```bash
+git clone <URL_DO_REPOSITORIO>
+cd <NOME_DO_REPOSITORIO>
+```
+
+Compile o controlador:
+
+```bash
+make
+```
+
+### Execução
+
+1. Abra o ambiente do projeto no Webots.
+2. Verifique se o controlador está associado ao robô.
+3. Execute a simulação.
+4. Acompanhe as ações do agente e os resultados dos episódios pelo console do Webots.
+
+### Observações
+
+Os parâmetros de aprendizado e as condições iniciais estão definidos no código do controlador e podem ser ajustados para novos experimentos.
 ## Tecnologias
 
 - C
